@@ -18,6 +18,9 @@ import {
   Minus,
   History,
   Compass,
+  Check,
+  Clock,
+  TrendingUp,
   ShieldAlert,
 } from "lucide-react";
 import {
@@ -29,8 +32,6 @@ import {
   ScenarioCard,
 } from "@/data/scenarios";
 
-type Phase = "intro" | "playing" | "feedback" | "gameover" | "won";
-
 interface IndicatorsState {
   budget: number;
   energy: number;
@@ -38,7 +39,20 @@ interface IndicatorsState {
   social: number;
 }
 
+interface LogEntry {
+  deferred?: boolean;
+  year: number;
+  round: number;
+  headline: string;
+  choiceLabel: string;
+  impacts: DecisionOption["impacts"];
+}
+
+type Phase = "intro" | "playing" | "feedback" | "gameover" | "won";
+
+
 interface DecisionLogEntry {
+  deferred?: boolean;
   year: number;
   round: number;
   theme: ScenarioCard["theme"];
@@ -131,23 +145,6 @@ function IndicatorIcon({
   }
 }
 
-function getPressureTags(impacts: DecisionOption["impacts"]) {
-  const tags: { label: string; tone: "pos" | "neg" | "warn" }[] = [];
-
-  if (impacts.budget <= -14) tags.push({ label: "Pressão fiscal alta", tone: "neg" });
-  else if (impacts.budget >= 10) tags.push({ label: "Reforço de caixa", tone: "pos" });
-
-  if (impacts.energy <= -8) tags.push({ label: "Risco na rede", tone: "warn" });
-  else if (impacts.energy >= 12) tags.push({ label: "Ganho energético", tone: "pos" });
-
-  if (impacts.waterCoast <= -10) tags.push({ label: "Stress hídrico/costa", tone: "neg" });
-  else if (impacts.waterCoast >= 12) tags.push({ label: "Resiliência natural", tone: "pos" });
-
-  if (impacts.social <= -10) tags.push({ label: "Tensão social", tone: "warn" });
-  else if (impacts.social >= 10) tags.push({ label: "Apoio local", tone: "pos" });
-
-  return tags.slice(0, 2);
-}
 
 const COAST_LINE = "M262,0 C240,45 286,85 254,129 L250,153 C278,175 240,195 256,220";
 const DUNES =
@@ -181,11 +178,28 @@ function level(v: number): keyof typeof STATE_LABEL {
   return v <= 25 ? "crit" : v < 40 ? "warn" : "ok";
 }
 
+const ZONES = [
+  { id: "coast", name: "ZEE e litoral", key: "waterCoast", area: "left-0 w-[33%]" },
+  { id: "basin", name: "Bacia e planície", key: "social", area: "left-[33%] w-[34%]" },
+  { id: "interior", name: "Maciço Hespérico", key: "energy", area: "left-[67%] w-[33%]" },
+] as const;
+
+// Enquadramento deduzido do texto do despacho (a primeira regra que coincide vence)
+const CONTEXTS = [
+  { re: /acores|geoterm/, tag: "Açores · geotermia", x: 105, y: 112, azores: true },
+  { re: /algarve|arriba/, tag: "Algarve · arribas", x: 262, y: 196 },
+  { re: /litoral norte|duna|esposende|aveiro/, tag: "Litoral Norte · dunas", x: 276, y: 40 },
+  { re: /albufeira|alqueva|barragem/, tag: "Albufeiras · reserva de água", x: 545, y: 118 },
+  { re: /macico|interior|serra/, tag: "Interior · Maciço Hespérico", x: 770, y: 112 },
+];
+
 function TerritorySchematic({
   theme,
   indicators,
   year,
+  scenarioText,
 }: {
+  scenarioText: string;
   theme: ScenarioCard["theme"];
   indicators: IndicatorsState;
   year: number;
@@ -199,7 +213,12 @@ function TerritorySchematic({
       : theme === "Energia & Geologia"
       ? "interior"
       : "basin";
-  const focus = FOCUS[zone];
+  const plain = scenarioText.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const context = CONTEXTS.find((c) => c.re.test(plain));
+  const focus = context ? { x: context.x, y: context.y, label: context.tag } : FOCUS[zone];
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const open = ZONES.find((z) => z.id === (hovered ?? pinned));
   const pos = (x: number, y: number) => ({
     left: `${(x / 900) * 100}%`,
     top: `${(y / 220) * 100}%`,
@@ -327,6 +346,13 @@ function TerritorySchematic({
             </g>
           ))}
 
+          {context?.azores && (
+            <g>
+              <rect x="66" y="78" width="80" height="66" rx="8" fill="#e8f4f1" stroke="#0f5e6e" strokeDasharray="4 3" />
+              <path d="M76,130 L98,112 L106,120 L120,98 L138,130 Z" fill="#6f9483" />
+            </g>
+          )}
+
           {/* Véu sobre as zonas fora de foco */}
           {(Object.keys(ZONE_SHAPES) as (keyof typeof ZONE_SHAPES)[]).map((key) => (
             <path
@@ -341,9 +367,6 @@ function TerritorySchematic({
 
         {/* Rótulos e callout em HTML: não distorcem e mantêm-se legíveis */}
         <div className="pointer-events-none absolute inset-0 font-bold text-slate-800 [font-size:clamp(9px,1.4vw,11px)]">
-          <span className="absolute left-2 top-2 rounded bg-white/85 px-1.5 py-0.5">ZEE e litoral</span>
-          <span className="absolute bottom-2 left-[37%] rounded bg-white/85 px-1.5 py-0.5">Bacia e planície</span>
-          <span className="absolute bottom-2 right-2 rounded bg-white/85 px-1.5 py-0.5">Maciço Hespérico</span>
           {tight && (
             <span className="absolute right-2 top-2 rounded border border-dashed border-amber-600 bg-amber-50 px-1.5 py-0.5 text-amber-900">
               Contenção orçamental
@@ -360,7 +383,36 @@ function TerritorySchematic({
             {focus.label}
           </span>
         </div>
+
+        {ZONES.map((z) => (
+          <button
+            key={z.id}
+            type="button"
+            aria-pressed={pinned === z.id}
+            onClick={() => setPinned(pinned === z.id ? null : z.id)}
+            onPointerEnter={(e) => e.pointerType === "mouse" && setHovered(z.id)}
+            onPointerLeave={() => setHovered(null)}
+            className={`absolute inset-y-0 flex items-end justify-center pb-1.5 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-700 ${z.area}`}
+          >
+            <span className="rounded-full border border-white/50 bg-white/45 px-2 py-0.5 text-[10px] font-semibold text-slate-700 backdrop-blur-sm">
+              {z.name}
+            </span>
+          </button>
+        ))}
+        {context && (
+          <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-white/60 px-2 py-0.5 text-[10px] font-semibold text-slate-700 backdrop-blur-sm">
+            {context.tag}
+          </span>
+        )}
       </div>
+
+      {open && (
+        <p className="border-t border-slate-100 bg-teal-50/50 px-4 py-2 text-xs text-slate-700" aria-live="polite">
+          <strong>{open.name}</strong> · {INDICATORS_META[open.key].label}: {indicators[open.key]}%.
+          Margem até 0%: <strong>{indicators[open.key]} pts</strong>
+          {indicators[open.key] <= 25 ? " (zona crítica)." : "."}
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 px-4 py-2 text-[11px] text-slate-600">
         {([["Costa", coast], ["Rede", grid]] as const).map(([name, state]) => (
@@ -370,28 +422,387 @@ function TerritorySchematic({
           </span>
         ))}
         <span className="sm:ml-auto">
-          Foco: <strong>{focus.label}</strong>
+          Toca numa zona para ver a margem
         </span>
       </div>
     </div>
   );
 }
 
+const KEYS: IndicatorKey[] = ["budget", "energy", "waterCoast", "social"];
+const CARD = "rounded-3xl border border-slate-200 bg-white p-5 shadow-sm";
+const TITLE = "flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500";
+const signed = (n: number) => (n > 0 ? `+${n}` : `${n}`);
+const tone = (n: number) =>
+  n > 0 ? "bg-emerald-50 text-emerald-800" : n < 0 ? "bg-rose-50 text-rose-800" : "bg-slate-100 text-slate-500";
+
+function AttentionCard({ indicators }: { indicators: IndicatorsState }) {
+  const key = [...KEYS].sort((a, b) => indicators[a] - indicators[b])[0];
+  const value = indicators[key];
+  const delta = value - 60;
+  const critical = value <= 25;
+
+  return (
+    <section className={CARD}>
+      <h3 className={TITLE}>
+        <ShieldAlert className="h-4 w-4 text-amber-600" /> Ponto de Atenção
+      </h3>
+      <p className="mt-2 text-sm font-bold text-slate-900">
+        {INDICATORS_META[key].label} ({value}%)
+      </p>
+      <div className="relative mt-2 h-2.5 rounded-full bg-slate-100">
+        <div
+          className={`h-full rounded-full transition-all duration-700 ${critical ? "bg-rose-600" : value < 40 ? "bg-amber-500" : "bg-teal-700"}`}
+          style={{ width: `${value}%` }}
+        />
+        <span className="absolute -inset-y-1 left-1/4 w-px bg-rose-500" />
+      </div>
+      <p className="mt-2 text-xs font-bold text-slate-700">{value} pts acima da crise (0%)</p>
+      <p className="mt-1 text-xs leading-relaxed text-slate-500">
+        É o eixo com menor margem{delta < 0 ? `: perdeu ${-delta} pts desde o início` : ""}.{" "}
+        {critical ? "Já está na zona crítica." : `Faltam ${value - 25} pts para a zona crítica.`}
+      </p>
+    </section>
+  );
+}
+
+function TrajectoryCard({
+  history,
+  indicators,
+  start,
+}: {
+  history: LogEntry[];
+  indicators: IndicatorsState;
+  start: IndicatorsState;
+}) {
+  const chronological = [...history].reverse();
+
+  return (
+    <section className={CARD}>
+      <h3 className={TITLE}>
+        <TrendingUp className="h-4 w-4 text-teal-700" /> Balanço de Trajetória
+      </h3>
+      <p className="mt-1 text-[11px] text-slate-400">Variação acumulada desde 2025</p>
+      <ul className="mt-2 space-y-2">
+        {KEYS.map((key) => {
+          let v = start[key];
+          const series = [v, ...chronological.map((h) => (v = Math.max(0, Math.min(100, v + h.impacts[key]))))];
+          if (series.length === 1) series.push(v);
+          const points = series
+            .map((s, i) => `${(i / (series.length - 1)) * 100},${22 - (s / 100) * 20}`)
+            .join(" ");
+          const delta = indicators[key] - start[key];
+          return (
+            <li key={key} className="flex items-center gap-3 text-xs">
+              <span className="w-20 shrink-0 font-bold text-slate-700">{INDICATORS_META[key].shortLabel}</span>
+              <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="h-6 flex-1" aria-hidden="true">
+                <path d="M0,17 H100" stroke="#fda4af" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+                <polyline points={points} fill="none" stroke="#0f766e" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+              </svg>
+              <span className={`w-10 rounded-md py-0.5 text-center font-black tabular-nums ${tone(delta)}`}>
+                {signed(delta)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function DiaryCard({ history, total }: { history: LogEntry[]; total: number }) {
+  return (
+    <section className={CARD}>
+      <h3 className={`${TITLE} justify-between`}>
+        <span className="inline-flex items-center gap-2">
+          <History className="h-4 w-4 text-teal-700" /> Diário do Mandato
+        </span>
+        <span>{history.filter((h) => !h.deferred).length}/{total}</span>
+      </h3>
+      {history.length === 0 ? (
+        <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-xs text-slate-500">
+          As medidas que aplicares aparecem aqui, com o respetivo ano.
+        </p>
+      ) : (
+        <ol className="mt-3 max-h-72 space-y-2 overflow-y-auto overscroll-contain scroll-smooth pr-1">
+          {history.map((item, n) => (
+            <li key={history.length - n} className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3">
+              <p className="line-clamp-1 text-xs font-bold text-slate-800">
+                {item.year} · {item.headline}
+              </p>
+              <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500">{item.choiceLabel}</p>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {KEYS.filter((k) => item.impacts[k] !== 0).map((k) => (
+                  <span key={k} className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${tone(item.impacts[k])}`}>
+                    {INDICATORS_META[k].shortLabel} {signed(item.impacts[k])}
+                  </span>
+                ))}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+const URGENT = /seca|tempestade|incêndio|cheia|inunda|rutura|apagão|colapso|derrocada|urgente|emergência/i;
+
+function HorizonBadge({ card }: { card: DeckCard }) {
+  const urgent = URGENT.test(`${card.headline} ${card.context}`);
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${
+        urgent ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-white text-slate-600"
+      }`}
+    >
+      <Clock className="h-3 w-3" />
+      {urgent ? "Urgente · curto prazo" : "Horizonte estrutural"}
+    </span>
+  );
+}
+
+// Mostra o sentido e a intensidade, sem revelar os valores antes de decidir
+function hint(n: number) {
+  if (n === 0) return "sem efeito";
+  const big = Math.abs(n) >= 10;
+  return n > 0 ? (big ? "▲▲ sobe muito" : "▲ sobe") : big ? "▼▼ desce muito" : "▼ desce";
+}
+
+function DecisionList({
+  options,
+  onConfirm,
+}: {
+  options: PlayOption[];
+  onConfirm: (option: PlayOption) => void;
+}) {
+  const [selected, setSelected] = useState<PlayOption | null>(null);
+
+  return (
+    <div className="space-y-3">
+      <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+        Escolhe a medida a aplicar:
+      </p>
+      {options.map((opt, idx) => {
+        const active = selected?.id === opt.id;
+        return (
+          <div
+            key={opt.id}
+            className={`overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
+              active ? "border-teal-700 ring-2 ring-teal-700/20" : "border-slate-200 hover:border-teal-600"
+            }`}
+          >
+            <button
+              type="button"
+              aria-pressed={active}
+              onClick={() => setSelected(active ? null : opt)}
+              className="flex w-full items-center gap-3.5 p-4 text-left sm:p-5"
+            >
+              <span
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-black ${
+                  active ? "bg-teal-700 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {active ? <Check className="h-4 w-4" /> : idx + 1}
+              </span>
+              <span className="text-sm font-bold leading-snug text-slate-800 sm:text-base">{opt.label}</span>
+            </button>
+            {active && (
+              <div className="space-y-3 border-t border-slate-100 bg-slate-50/70 p-4">
+                <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {KEYS.map((k) => (
+                    <div key={k} className="text-center">
+                      <dt className="text-[10px] font-bold text-slate-500">{INDICATORS_META[k].shortLabel}</dt>
+                      <dd
+                        className={`text-xs font-black ${
+                          opt.impacts[k] > 0 ? "text-emerald-800" : opt.impacts[k] < 0 ? "text-rose-700" : "text-slate-400"
+                        }`}
+                      >
+                        {hint(opt.impacts[k])}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                <button
+                  type="button"
+                  onClick={() => onConfirm(opt)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-xs font-bold uppercase tracking-widest text-white transition hover:bg-teal-800"
+                >
+                  Aplicar medida <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ClosestToCrisis({ indicators }: { indicators: IndicatorsState }) {
+  const key = [...KEYS].sort((a, b) => indicators[a] - indicators[b])[0];
+  const v = indicators[key];
+  return (
+    <p
+      role="status"
+      className={`rounded-2xl border p-3 text-sm ${
+        v <= 25 ? "border-rose-300 bg-rose-50 text-rose-900" : "border-slate-200 bg-white text-slate-700"
+      }`}
+    >
+      Mais perto da zona crítica: <strong>{INDICATORS_META[key].label} ({v}%)</strong>.{" "}
+      {v <= 0 ? "O eixo colapsou." : v <= 25 ? "Já está em zona crítica." : `Margem de ${v - 25} pts até aos 25%.`}
+    </p>
+  );
+}
+
+// ===== Campanha anual =====
+type Mode = "short" | "annual";
+type Impacts = DecisionOption["impacts"];
+type PlayOption = Pick<DecisionOption, "id" | "label" | "impacts" | "explanation"> & {
+  deferredImpacts?: Partial<Impacts>;
+  deferredDelay?: number;
+  deferredNote?: string;
+};
+type DeckCard = Pick<ScenarioCard, "theme" | "headline" | "context"> & {
+  options: PlayOption[];
+  light?: boolean;
+};
+type PendingEffect = {
+  applyAtRound: number;
+  source: string;
+  theme: ScenarioCard["theme"];
+  impacts: Impacts;
+  note: string;
+};
+type Snapshot = {
+  roundIdx: number;
+  indicators: IndicatorsState;
+  history: DecisionLogEntry[];
+  pending: PendingEffect[];
+  applied: PendingEffect[];
+};
+
+const ANNUAL_YEARS = Array.from({ length: 25 }, (_, i) => 2026 + i);
+const imp = (budget: number, energy: number, waterCoast: number, social: number): Impacts => ({
+  budget, energy, waterCoast, social,
+});
+const micro = (id: string, label: string, impacts: Impacts, explanation: string, later?: Partial<PlayOption>): PlayOption => ({
+  id: id as PlayOption["id"], label, impacts, explanation, ...later,
+});
+const light = (theme: ScenarioCard["theme"], headline: string, context: string, options: PlayOption[]): DeckCard => ({
+  theme, headline, context, options, light: true,
+});
+
+const LIGHT_YEARS: DeckCard[] = [
+  light("Relevo & Hidrografia", "Manutenção da rede de água", "Há perdas nas condutas e o orçamento anual é curto.", [
+    micro("a1", "Reparar as fugas prioritárias", imp(-4, 0, 4, 1), "Menos perdas significam mais água disponível."),
+    micro("a2", "Adiar a manutenção", imp(3, 0, -2, 0), "A poupança imediata agrava as perdas.", {
+      deferredImpacts: { budget: -5, waterCoast: -4 }, deferredDelay: 3, deferredNote: "Roturas em condutas não reparadas",
+    }),
+    micro("a3", "Campanha de poupança de água", imp(-1, 0, 2, -1), "O efeito é modesto, mas barato."),
+  ]),
+  light("Litoral & ZEE", "Quotas de pesca do ano", "É preciso fixar o esforço de pesca na ZEE.", [
+    micro("b1", "Reduzir a quota", imp(-1, 0, 4, -3), "Protege os recursos e pesa no rendimento das comunidades."),
+    micro("b2", "Manter a quota", imp(1, 0, -1, 1), "Mantém a atividade, com ligeira pressão sobre os recursos."),
+    micro("b3", "Aumentar a quota", imp(4, 0, -3, 3), "Ganho imediato à custa do futuro.", {
+      deferredImpacts: { waterCoast: -4, social: -4 }, deferredDelay: 2, deferredNote: "Recursos pesqueiros em quebra",
+    }),
+  ]),
+  light("Energia & Geologia", "Plano anual da rede elétrica", "Há linhas envelhecidas no interior.", [
+    micro("c1", "Modernizar um troço", imp(-5, 2, 0, 1), "O benefício cresce com a entrada em serviço.", {
+      deferredImpacts: { energy: 6 }, deferredDelay: 2, deferredNote: "Novo troço da rede em serviço",
+    }),
+    micro("c2", "Fazer só reparações urgentes", imp(-1, -1, 0, 0), "Controla a despesa sem resolver o problema."),
+    micro("c3", "Incentivar o autoconsumo solar", imp(-3, 3, 0, 2), "Alivia a rede e envolve as famílias."),
+  ]),
+  light("Litoral & ZEE", "Fiscalização costeira", "Há construção irregular junto às dunas.", [
+    micro("d1", "Reforçar a fiscalização", imp(-3, 0, 4, -1), "Trava a degradação do cordão dunar."),
+    micro("d2", "Apostar na sensibilização", imp(-1, 0, 1, 1), "Efeito lento e pouco intenso."),
+    micro("d3", "Tolerar as ocupações", imp(2, 0, -4, 2), "Agrada no curto prazo e fragiliza a costa."),
+  ]),
+  light("Relevo & Hidrografia", "Limpeza das faixas florestais", "O verão aproxima-se na serra.", [
+    micro("e1", "Limpar as faixas de gestão", imp(-4, 0, 2, 2), "Reduz o risco de incêndio e de erosão."),
+    micro("e2", "Apoiar o pastoreio extensivo", imp(-2, 0, 1, 3), "Gere o combustível vegetal e apoia o interior."),
+    micro("e3", "Adiar para o próximo ano", imp(2, 0, 0, -1), "O combustível acumula-se.", {
+      deferredImpacts: { budget: -4, waterCoast: -3, social: -4 }, deferredDelay: 2, deferredNote: "Incêndio em área não limpa",
+    }),
+  ]),
+  light("Energia & Geologia", "Gestão de concessões", "Pedreiras e nascentes termais pedem renovação.", [
+    micro("f1", "Renovar com recuperação paisagística", imp(2, 0, 1, 0), "Equilibra receita e ambiente."),
+    micro("f2", "Renovar sem novas exigências", imp(5, 0, -3, -1), "Mais receita, mais passivo ambiental."),
+    micro("f3", "Suspender para reavaliar", imp(-3, -1, 3, -2), "Protege recursos, com custo local."),
+  ]),
+];
+
+function buildDeck(mode: Mode): DeckCard[] {
+  const base: DeckCard[] = shuffle(SCENARIOS);
+  if (mode === "short") return base.slice(0, TOTAL_ROUNDS);
+  const lights = shuffle(LIGHT_YEARS);
+  let full = base;
+  return ANNUAL_YEARS.map((_, i) => {
+    if (i % 2 === 1) return lights[((i - 1) / 2) % lights.length];
+    const k = (i / 2) % base.length;
+    if (k === 0 && i > 0) {
+      const last = full[full.length - 1];
+      full = shuffle(base);
+      if (full[0] === last) full = [...full.slice(1), full[0]];
+    }
+    return full[k];
+  });
+}
+
+// Usa os campos opcionais do cenário; sem eles, deduz a inércia a partir dos impactos
+function getDeferred(opt: PlayOption, card: DeckCard) {
+  if (opt.deferredImpacts) {
+    return {
+      delay: opt.deferredDelay ?? 3,
+      impacts: { ...imp(0, 0, 0, 0), ...opt.deferredImpacts },
+      note: opt.deferredNote ?? "Consequência de uma decisão anterior",
+    };
+  }
+  if (card.light) return null;
+  const i = opt.impacts;
+  if (i.budget <= -14)
+    return { delay: 4, impacts: imp(0, i.energy > 0 ? 6 : 0, i.energy > 0 ? 0 : 6, 2), note: "Obra estrutural concluída" };
+  if (i.waterCoast <= -10) return { delay: 3, impacts: imp(-3, 0, -5, -3), note: "Degradação hídrica e costeira acumulada" };
+  if (i.budget >= 10) return { delay: 2, impacts: imp(0, -2, -2, -5), note: "Efeitos dos cortes nos serviços" };
+  return null;
+}
+
+const describe = (impacts: Impacts) =>
+  (Object.keys(impacts) as IndicatorKey[])
+    .filter((k) => impacts[k] !== 0)
+    .map((k) => `${INDICATORS_META[k].shortLabel} ${impacts[k] > 0 ? "+" : ""}${impacts[k]}`)
+    .join(" · ");
+
+const applyImpacts = (from: IndicatorsState, d: Impacts): IndicatorsState => ({
+  budget: clamp(from.budget + d.budget),
+  energy: clamp(from.energy + d.energy),
+  waterCoast: clamp(from.waterCoast + d.waterCoast),
+  social: clamp(from.social + d.social),
+});
+
 export function MinisterStage() {
   const [phase, setPhase] = useState<Phase>("intro");
-  const [deck, setDeck] = useState<ScenarioCard[]>([]);
+  const [mode, setMode] = useState<Mode>("short");
+  const [deck, setDeck] = useState<DeckCard[]>([]);
   const [roundIdx, setRoundIdx] = useState(0);
-  const [indicators, setIndicators] =
-    useState<IndicatorsState>(INITIAL_INDICATORS);
-  const [prevIndicators, setPrevIndicators] =
-    useState<IndicatorsState>(INITIAL_INDICATORS);
-  const [lastOption, setLastOption] = useState<DecisionOption | null>(null);
+  const [indicators, setIndicators] = useState<IndicatorsState>(INITIAL_INDICATORS);
+  const [lastOption, setLastOption] = useState<PlayOption | null>(null);
   const [failedKey, setFailedKey] = useState<IndicatorKey | null>(null);
   const [history, setHistory] = useState<DecisionLogEntry[]>([]);
+  const [pendingEffects, setPendingEffects] = useState<PendingEffect[]>([]);
+  const [applied, setApplied] = useState<PendingEffect[]>([]);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 
+  const years = mode === "annual" ? ANNUAL_YEARS : ROUND_YEARS;
+  const totalRounds = years.length;
   const currentCard = deck[roundIdx];
-  const currentYear = ROUND_YEARS[roundIdx] ?? 2050;
-  const nextYear = ROUND_YEARS[roundIdx + 1] ?? 2050;
+  const currentYear = years[roundIdx] ?? 2050;
+  const nextYear = years[roundIdx + 1] ?? 2050;
+  const scheduled = pendingEffects.find(
+    (e) => currentCard && e.source === `${currentYear} · ${currentCard.headline}`
+  );
 
   const lowestKey = useMemo(() => {
     const entries = Object.entries(indicators) as [IndicatorKey, number][];
@@ -400,68 +811,99 @@ export function MinisterStage() {
   }, [indicators]);
 
   const startGame = () => {
-    setDeck(shuffle(SCENARIOS).slice(0, TOTAL_ROUNDS));
+    setDeck(buildDeck(mode));
     setRoundIdx(0);
     setIndicators(INITIAL_INDICATORS);
-    setPrevIndicators(INITIAL_INDICATORS);
     setLastOption(null);
     setFailedKey(null);
     setHistory([]);
+    setPendingEffects([]);
+    setApplied([]);
+    setSnapshot(null);
     setPhase("playing");
   };
 
-  const handleChoose = (opt: DecisionOption) => {
-    setPrevIndicators(indicators);
+  const handleChoose = (opt: PlayOption) => {
+    if (!currentCard) return;
+    setSnapshot({ roundIdx, indicators, history, pending: pendingEffects, applied });
     setLastOption(opt);
-
-    const nextState: IndicatorsState = {
-      budget: clamp(indicators.budget + opt.impacts.budget),
-      energy: clamp(indicators.energy + opt.impacts.energy),
-      waterCoast: clamp(indicators.waterCoast + opt.impacts.waterCoast),
-      social: clamp(indicators.social + opt.impacts.social),
-    };
-
-    setIndicators(nextState);
-    if (currentCard) {
-      setHistory((prev) => [
+    setIndicators(applyImpacts(indicators, opt.impacts));
+    setHistory([
+      {
+        year: currentYear,
+        round: roundIdx + 1,
+        theme: currentCard.theme,
+        headline: currentCard.headline,
+        choiceLabel: opt.label,
+        impacts: opt.impacts,
+      },
+      ...history,
+    ]);
+    const later = mode === "annual" ? getDeferred(opt, currentCard) : null;
+    if (later && roundIdx + later.delay < totalRounds) {
+      setPendingEffects([
+        ...pendingEffects,
         {
-          year: currentYear,
-          round: roundIdx + 1,
+          applyAtRound: roundIdx + later.delay,
+          source: `${currentYear} · ${currentCard.headline}`,
           theme: currentCard.theme,
-          headline: currentCard.headline,
-          choiceLabel: opt.label,
-          impacts: opt.impacts,
+          impacts: later.impacts,
+          note: later.note,
         },
-        ...prev,
       ]);
     }
     setPhase("feedback");
   };
 
-  const handleNextRound = () => {
-    const collapsed = (Object.keys(indicators) as IndicatorKey[]).find(
-      (k) => indicators[k] <= 0
-    );
+  const findCollapsed = (state: IndicatorsState) =>
+    (Object.keys(state) as IndicatorKey[]).find((k) => state[k] <= 0);
 
+  const handleNextRound = () => {
+    const collapsed = findCollapsed(indicators);
     if (collapsed) {
       setFailedKey(collapsed);
       setPhase("gameover");
       return;
     }
-
     if (roundIdx + 1 >= deck.length) {
       setPhase("won");
       return;
     }
-
-    setRoundIdx((prev) => prev + 1);
+    // Início do novo ano: aplica os efeitos vencidos
+    const next = roundIdx + 1;
+    const due = pendingEffects.filter((e) => e.applyAtRound <= next);
+    const state = due.reduce((acc, e) => applyImpacts(acc, e.impacts), indicators);
+    const entries: DecisionLogEntry[] = due.map((e) => ({
+      year: years[next],
+      round: next + 1,
+      theme: e.theme,
+      headline: `Efeito diferido: ${e.note}`,
+      choiceLabel: `Origem: ${e.source}`,
+      impacts: e.impacts,
+      deferred: true,
+    }));
+    setIndicators(state);
+    setHistory([...entries.reverse(), ...history]);
+    setPendingEffects(pendingEffects.filter((e) => e.applyAtRound > next));
+    setApplied(due);
+    setRoundIdx(next);
     setLastOption(null);
+    const after = findCollapsed(state);
+    if (after) {
+      setFailedKey(after);
+      setPhase("gameover");
+      return;
+    }
     setPhase("playing");
   };
 
   const handleRetryDecision = () => {
-    setIndicators(prevIndicators);
-    setHistory((prev) => prev.slice(1));
+    if (!snapshot) return;
+    setRoundIdx(snapshot.roundIdx);
+    setIndicators(snapshot.indicators);
+    setHistory(snapshot.history);
+    setPendingEffects(snapshot.pending);
+    setApplied(snapshot.applied);
     setLastOption(null);
     setFailedKey(null);
     setPhase("playing");
@@ -494,6 +936,27 @@ export function MinisterStage() {
                 as comunidades locais.
               </p>
             </div>
+
+            <fieldset className="grid gap-2 sm:grid-cols-2">
+              <legend className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">Modo de jogo</legend>
+              {([
+                ["short", "Mandato Curto", "10 ciclos · 2025–2050"],
+                ["annual", "Campanha Anual", "25 anos · 2025–2050"],
+              ] as const).map(([value, title, detail]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={mode === value}
+                  onClick={() => setMode(value)}
+                  className={`rounded-2xl border bg-white p-4 text-left transition ${
+                    mode === value ? "border-teal-700 ring-2 ring-teal-700/20" : "border-slate-200 hover:border-teal-600"
+                  }`}
+                >
+                  <span className="block text-sm font-black text-slate-900">{title}</span>
+                  <span className="block text-xs text-slate-500">{detail}</span>
+                </button>
+              ))}
+            </fieldset>
 
             <div className="pt-2">
               <button
@@ -564,8 +1027,20 @@ export function MinisterStage() {
             <span className="rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-black tabular-nums tracking-wider text-white">
               {currentYear}
             </span>
-            <div className="flex items-center gap-1.5">
-              {Array.from({ length: TOTAL_ROUNDS }).map((_, i) => (
+            {mode === "annual" ? (
+              <div className="flex w-32 gap-px sm:w-64" aria-hidden="true">
+                {years.map((y, n) => (
+                  <span
+                    key={y}
+                    className={`h-2 flex-1 ${n < roundIdx ? "bg-teal-600" : n === roundIdx ? "bg-slate-900" : "bg-slate-200"} ${
+                      y % 10 === 0 ? "ml-1" : ""
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+              {Array.from({ length: totalRounds }).map((_, i) => (
                 <span
                   key={i}
                   className={`h-2 rounded-full transition-all ${
@@ -578,8 +1053,9 @@ export function MinisterStage() {
                 />
               ))}
             </div>
+            )}
             <span className="hidden text-xs font-semibold text-slate-500 sm:inline">
-              Ciclo {roundIdx + 1} de {TOTAL_ROUNDS}
+              {mode === "annual" ? "Ano" : "Ciclo"} {roundIdx + 1}/{totalRounds}
             </span>
           </div>
 
@@ -741,7 +1217,7 @@ export function MinisterStage() {
               Território Sustentável!
             </h2>
             <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-slate-600">
-              Concluíste os 10 ciclos estratégicos com média de{" "}
+              Concluíste {totalRounds} {mode === "annual" ? "anos de gestão" : "ciclos estratégicos"} com média de{" "}
               <strong className="text-slate-900">{avg}%</strong>. O setor mais
               frágil no fecho foi{" "}
               <strong className="text-slate-900">
@@ -793,18 +1269,29 @@ export function MinisterStage() {
         <div className="space-y-5 lg:col-span-8">
           {currentCard && (
             <>
+              {applied.length > 0 && (
+                <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                  {applied.map((e) => (
+                    <p key={e.source + e.note}>
+                      <strong>Efeito diferido aplicado:</strong> {e.note} ({describe(e.impacts)})
+                    </p>
+                  ))}
+                </div>
+              )}
               <TerritorySchematic
                 theme={currentCard.theme}
                 indicators={indicators}
                 year={currentYear}
+                scenarioText={`${currentCard.headline} ${currentCard.context}`}
               />
 
               <article className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg shadow-slate-900/5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-5 py-3 sm:px-6">
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <FileText className="h-3.5 w-3.5" />
-                    Despacho n.º {roundIdx + 1} · {currentYear}
+                    {currentCard.light ? "Gestão corrente" : `Despacho n.º ${roundIdx + 1}`} · {currentYear}
                   </span>
+                  {!currentCard.light && <HorizonBadge card={currentCard} />}
                   <span
                     className={`rounded-full border px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                       THEME_BADGE[currentCard.theme]
@@ -825,52 +1312,7 @@ export function MinisterStage() {
               </article>
 
               {phase === "playing" ? (
-                <div className="space-y-3">
-                  <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    Escolhe a medida a aplicar:
-                  </p>
-                  {currentCard.options.map((opt, idx) => {
-                    const tags = getPressureTags(opt.impacts);
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleChoose(opt)}
-                        className="group flex w-full items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-teal-600 hover:shadow-md sm:p-5"
-                      >
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex items-start gap-3.5">
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-black text-slate-600 transition group-hover:bg-teal-600 group-hover:text-white">
-                              {idx + 1}
-                            </span>
-                            <span className="text-sm font-bold leading-snug text-slate-800 sm:text-base">
-                              {opt.label}
-                            </span>
-                          </div>
-                          {tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pl-10">
-                              {tags.map((t) => (
-                                <span
-                                  key={t.label}
-                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
-                                    t.tone === "pos"
-                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                      : t.tone === "neg"
-                                      ? "border-rose-200 bg-rose-50 text-rose-700"
-                                      : "border-amber-200 bg-amber-50 text-amber-800"
-                                  }`}
-                                >
-                                  {t.label}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        <ChevronRight className="h-5 w-5 shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-teal-600" />
-                      </button>
-                    );
-                  })}
-                </div>
+                <DecisionList key={roundIdx} options={currentCard.options} onConfirm={handleChoose} />
               ) : (
                 lastOption && (
                   <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg shadow-slate-900/5">
@@ -914,6 +1356,13 @@ export function MinisterStage() {
                         )}
                       </div>
 
+                      <ClosestToCrisis indicators={indicators} />
+                      {scheduled && (
+                        <p className="rounded-2xl border border-dashed border-amber-300 p-3 text-xs text-amber-900">
+                          Esta decisão terá um efeito diferido em <strong>{years[scheduled.applyAtRound]}</strong>.
+                        </p>
+                      )}
+
                       <p className="rounded-2xl bg-slate-50 p-4 text-sm leading-relaxed text-slate-700">
                         {lastOption.explanation}
                       </p>
@@ -938,57 +1387,9 @@ export function MinisterStage() {
 
         {/* Coluna Lateral: Alerta Crítico + Diário do Mandato */}
         <aside className="space-y-4 lg:col-span-4">
-          <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
-              <ShieldAlert className="h-4 w-4 text-amber-600" />
-              Ponto de Atenção
-            </div>
-            <p className="mt-2 text-sm font-bold text-slate-900">
-              {INDICATORS_META[lowestKey].label} ({indicators[lowestKey]}%)
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              Se algum eixo chegar a 0%, o mandato termina em relatório de crise.
-            </p>
-          </div>
-
-          <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-                <History className="h-4 w-4 text-teal-700" />
-                Diário do Mandato
-              </span>
-              <span className="text-[11px] font-bold text-slate-400">
-                {history.length}/{TOTAL_ROUNDS}
-              </span>
-            </div>
-
-            {history.length === 0 ? (
-              <p className="rounded-2xl bg-slate-50 p-4 text-xs leading-relaxed text-slate-400">
-                Ainda não aplicaste medidas. As decisões tomadas aparecerão aqui
-                com o respetivo ano.
-              </p>
-            ) : (
-              <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
-                {history.map((item) => (
-                  <div
-                    key={`${item.year}-${item.round}`}
-                    className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3"
-                  >
-                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      <span>{item.year}</span>
-                      <span>Ciclo {item.round}</span>
-                    </div>
-                    <p className="mt-1 line-clamp-1 text-xs font-bold text-slate-800">
-                      {item.headline}
-                    </p>
-                    <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500">
-                      {item.choiceLabel}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <AttentionCard indicators={indicators} />
+          <TrajectoryCard history={history} indicators={indicators} start={INITIAL_INDICATORS} />
+          <DiaryCard history={history} total={totalRounds} />
         </aside>
       </main>
     </div>
