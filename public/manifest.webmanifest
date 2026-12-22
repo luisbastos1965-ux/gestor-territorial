@@ -1,0 +1,9 @@
+{
+  "name": "Gestor Territorial · Módulo B1",
+  "short_name": "Gestor Territorial",
+  "description": "Simulador editorial de gestão territorial (2025–2050) para Geografia.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f2ec",
+  "theme_color": "#0f766e"
+}
